@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>My Budget</title>
+<style>
+:root{--bg:#eef3f1;--fg:#142622;--ac:#146c5a;--on:#fff;--r:14px}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:1rem/1.45 system-ui,sans-serif;padding:env(safe-area-inset-top) 0 90px}
+main{max-width:32rem;margin:auto;padding:16px}
+h1{font-size:1.4rem}h2{font-size:1.05rem;margin-top:24px}
+input,select,button,textarea{font:inherit;color:inherit;background:transparent;border:1px solid color-mix(in srgb,var(--fg) 30%,transparent);border-radius:var(--r);padding:10px;width:100%;margin:4px 0}
+option{color:#000}
+button.p{background:var(--ac);border-color:var(--ac);color:var(--on);font-weight:600}
+input[type=color]{height:48px;padding:4px}input[type=checkbox]{width:auto}
+.big{font-size:2.8rem;font-weight:700;margin:0;font-variant-numeric:tabular-nums}
+.row{display:flex;justify-content:space-between;gap:12px;padding:11px 0;border-bottom:1px solid color-mix(in srgb,var(--fg) 15%,transparent)}
+.row button{width:auto;padding:2px 8px;margin:0}
+summary{cursor:pointer;list-style:none}details>summary.h{font-weight:600;padding:12px 0}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--bg);border-top:1px solid var(--ac);padding:4px 4px calc(4px + env(safe-area-inset-bottom))}
+nav button{border:0;font-size:.72rem;padding:10px 2px}
+nav button.on{background:var(--ac);color:var(--on)}
+#dim{position:fixed;inset:0;background:#000;pointer-events:none;opacity:0;z-index:9}
+pre{white-space:pre-wrap;font:inherit}
+</style></head><body>
+<main id="app"></main><nav id="nav"></nav><div id="dim"></div>
+<script>
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const fmt=c=>(c<0?'-':'')+'$'+(Math.abs(c)/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+const today=()=>{const d=new Date();return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)};
+const now=()=>today().slice(0,7);
+const next=m=>{let[y,n]=m.split('-').map(Number);return n==12?(y+1)+'-01':y+'-'+String(n+1).padStart(2,'0')};
+const mName=m=>new Date(m+'-15T12:00').toLocaleString('en-US',{month:'long',year:'numeric'});
+const def={tx:[],cats:['Food','Housing','Transport','Bills','Shopping','Fun','Health','Other'].map(n=>({n})),settled:{},start:0,look:{bg:'#eef3f1',fg:'#142622',ac:'#146c5a',r:14,size:100,dim:0},model:'gemini-flash-latest',titles:false};
+let S=structuredClone(def),tab=0,view=now(),form=null;
+try{Object.assign(S,JSON.parse(localStorage.budget||'{}'))}catch(e){alert('Saved data could not be read.')}
+const save=()=>{try{localStorage.budget=JSON.stringify(S)}catch(e){alert('Could not save. Check browser storage settings.')}};
+const getKey=()=>{try{return localStorage.budgetKey||''}catch(e){return''}};
+
+const inMonth=m=>S.tx.filter(t=>t.date.startsWith(m));
+const sum=(a,type)=>a.filter(t=>t.type==type).reduce((s,t)=>s+t.cents,0);
+const months=()=>{let m=S.tx.map(t=>t.date.slice(0,7)).concat(now()).sort()[0],a=[];for(;m<=now();m=next(m))a.push(m);return a};
+function stats(month){
+ let carry=0,r;
+ for(const m of months()){
+  const a=inMonth(m),inc=sum(a,'inc'),exp=sum(a,'exp'),net=sum(a,'dep')-sum(a,'wd');
+  r={inc,exp,net,carry,left:inc+carry-exp-net};
+  if(m==month)return r;
+  carry=r.left<0||S.settled[m]=='roll'?r.left:0;
+ }
+ return{inc:0,exp:0,net:0,carry:0,left:0};
+}
+const savings=()=>S.start+sum(S.tx,'dep')-sum(S.tx,'wd');
+const row=(a,b)=>`<div class="row"><span>${a}</span><b>${b}</b></div>`;
+const picker=()=>`<select onchange="view=this.value;draw()" aria-label="Month">${months().reverse().map(m=>`<option value="${m}" ${m==view?'selected':''}>${mName(m)}</option>`).join('')}</select>`;
+const byCat=m=>{const o={};inMonth(m).filter(t=>t.type=='exp').forEach(t=>(o[t.cat]=o[t.cat]||[]).push(t));return Object.entries(o).map(([c,a])=>[c,a.sort((x,y)=>y.date.localeCompare(x.date)),sum(a,'exp')]).sort((a,b)=>b[2]-a[2])};
+const entry=t=>`<div class="row"><span>${esc(t.title||'Untitled')}<br><small>${t.date}</small></span><span><b>${fmt(t.cents)}</b> <button onclick="edit(${t.id})">Edit</button></span></div>`;
+
+function monthEnd(){
+ const m=months().find(m=>m<now()&&!S.settled[m]&&stats(m).left>0);
+ if(!m)return'';
+ return`<h2>${mName(m)} has ${fmt(stats(m).left)} left over</h2><button class="p" onclick="settle('${m}','save')">Move to savings</button><button onclick="settle('${m}','roll')">Roll over to next month</button>`;
+}
+function settle(m,how){
+ if(how=='save'){const[y,n]=m.split('-');S.tx.push({id:Date.now(),type:'dep',cents:stats(m).left,title:'Month-end leftover',date:m+'-'+new Date(y,n,0).getDate()})}
+ S.settled[m]=how;save();draw();
+}
+const pages=[
+()=>{const m=now(),s=stats(m),all=months(),total=sum(S.tx,'exp');
+ return monthEnd()+`<h1>${mName(m)}</h1><p class="big">${fmt(Math.abs(s.left))}</p><p>${s.left<0?'over budget':'left to spend'}</p>`+
+ row('Monthly income',fmt(s.inc))+row(s.carry<0?'Overspending carried over':'Rolled over',fmt(s.carry))+row('Spent',fmt(s.exp))+
+ row('Average per day',fmt(s.exp/new Date().getDate()))+row('Average per month',fmt(total/all.length))+
+ row('Net moved to savings',fmt(s.net))+row('Savings balance',fmt(savings()))},
+()=>{
+ if(!form)return`<h1>Add</h1><details><summary><button class="p" style="pointer-events:none" tabindex="-1">Log Expense</button></summary>${S.cats.map((c,i)=>c.hidden?'':`<button onclick="open_('exp',${i})">${esc(c.n)}</button>`).join('')}</details><button onclick="open_('inc')">Add Income</button><button onclick="open_('dep')">Savings Transfer</button><p>Savings balance: ${fmt(savings())}</p>`;
+ const f=form,sv=f.type=='dep'||f.type=='wd';
+ return`<h1>${f.type=='exp'?esc(f.cat):sv?'Savings Transfer':'Income'}</h1>
+ ${sv?`<select id="dir"><option value="dep">Add to savings</option><option value="wd" ${f.type=='wd'?'selected':''}>Withdraw from savings</option></select>`:''}
+ ${f.type=='exp'&&f.id?`<select id="cat">${[...new Set(S.cats.filter(c=>!c.hidden).map(c=>c.n).concat(f.cat))].map(n=>`<option ${n==f.cat?'selected':''}>${esc(n)}</option>`).join('')}</select>`:''}
+ <label>Amount<input id="amt" type="number" inputmode="decimal" min="0.01" step="0.01" value="${f.cents?f.cents/100:''}"></label>
+ <label>Short title<input id="ttl" maxlength="60" value="${esc(f.title||'')}"></label>
+ <label>Date<input id="date" type="date" max="${today()}" value="${f.date}"></label>
+ <button class="p" onclick="saveEntry()">Save</button><button onclick="form=null;draw()">Cancel</button>${f.id?'<button onclick="removeEntry()">Delete entry</button>':''}`},
+()=>{const list=byCat(view),other=inMonth(view).filter(t=>t.type!='exp');
+ return`<h1>Monthly Spending</h1>${picker()}${row('Total spent',fmt(stats(view).exp))}${list.map(([c,a,t])=>`<details><summary class="row"><span>${esc(c)} ▾</span><b>${fmt(t)}</b></summary>${a.map(entry).join('')}</details>`).join('')||'<p>No expenses this month. Log one from Add Spending.</p>'}
+ ${other.length?`<details><summary class="h">Income and savings ▾</summary>${other.map(t=>entry({...t,title:{inc:'Income',dep:'To savings',wd:'From savings'}[t.type]+(t.title?': '+t.title:'')})).join('')}</details>`:''}`},
+()=>{const s=stats(view);
+ return`<h1>Stats</h1>${picker()}${row('Income',fmt(s.inc))}${row('Spent',fmt(s.exp))}${byCat(view).map(([c,,t])=>`${row(esc(c),fmt(t))}<progress style="width:100%;accent-color:var(--ac)" max="${s.exp}" value="${t}"></progress>`).join('')}
+ <h2>Ask the AI</h2><textarea id="goal" rows="3" placeholder="I want to spend less"></textarea><button class="p" id="ask" onclick="ask()">Get advice</button><pre id="out" aria-live="polite"></pre>`},
+()=>{const L=S.look,sl=(k,n,a,b)=>`<label>${n}<input type="range" min="${a}" max="${b}" value="${L[k]}" oninput="look('${k}',+this.value)"></label>`,col=(k,n)=>`<label>${n}<input type="color" value="${L[k]}" oninput="look('${k}',this.value)"></label>`;
+ return`<h1>Settings</h1>
+ <details><summary class="h">Customization ▾</summary>${col('ac','Accent color')}${col('bg','Background color')}${col('fg','Text color')}${sl('dim','Dimming',0,60)}${sl('size','Text size',85,130)}${sl('r','Corner roundness',0,28)}<button onclick="S.look={...def.look};save();draw()">Reset look</button></details>
+ <details><summary class="h">Spending categories ▾</summary>${S.cats.map((c,i)=>c.hidden?'':`<div class="row">${esc(c.n)}<button onclick="delCat(${i})">Delete</button></div>`).join('')}<input id="newcat" placeholder="New category" maxlength="30"><button onclick="addCat()">Add category</button></details>
+ <details><summary class="h">AI and API key ▾</summary><label>Gemini API key<input type="password" value="${esc(getKey())}" onchange="try{localStorage.budgetKey=this.value.trim()}catch(e){}"></label><label>Model<input value="${esc(S.model)}" onchange="S.model=this.value.trim();save()"></label><label><input type="checkbox" ${S.titles?'checked':''} onchange="S.titles=this.checked;save()"> Send entry titles to the AI</label></details>
+ <details><summary class="h">Savings and backup ▾</summary><label>Savings you already had<input type="number" min="0" step="0.01" value="${S.start/100}" onchange="S.start=Math.round(this.value*100)||0;save()"></label><button onclick="backup()">Export backup</button><label>Import backup<input type="file" accept=".json" onchange="restore(this.files[0])"></label></details>`}
+];
+function open_(type,i){form={type,cat:S.cats[i]?.n,date:today()};draw()}
+function edit(id){form={...S.tx.find(t=>t.id==id)};tab=1;draw()}
+function saveEntry(){
+ const cents=Math.round($('#amt').value*100),date=$('#date').value,type=$('#dir')?.value||form.type;
+ if(!(cents>0)||!date||date>today())return alert('Enter an amount above 0 and a date up to today.');
+ const t={...form,type,cents,date,title:$('#ttl').value.trim(),id:form.id||Date.now()};
+ if($('#cat'))t.cat=$('#cat').value;
+ const rest=S.tx.filter(x=>x.id!=t.id);
+ if(type=='wd'&&cents>S.start+sum(rest,'dep')-sum(rest,'wd'))return alert('That is more than your savings balance.');
+ S.tx=rest.concat(t);save();form=null;tab=0;draw();
+}
+function removeEntry(){if(confirm('Delete this entry?')){S.tx=S.tx.filter(t=>t.id!=form.id);save();form=null;draw()}}
+function addCat(){const n=$('#newcat').value.trim();if(!n)return;const c=S.cats.find(c=>c.n.toLowerCase()==n.toLowerCase());c?delete c.hidden:S.cats.push({n});save();draw()}
+function delCat(i){if(confirm('Delete this category? Past expenses stay in your history.')){S.cats[i].hidden=true;save();draw()}}
+function look(k,v){S.look[k]=v;save();paint()}
+function paint(){const L=S.look,s=document.documentElement.style,n=parseInt(L.ac.slice(1),16);
+ ['bg','fg','ac'].forEach(k=>s.setProperty('--'+k,L[k]));
+ s.setProperty('--on',((n>>16)*.3+(n>>8&255)*.59+(n&255)*.11)>150?'#000':'#fff');
+ s.setProperty('--r',L.r+'px');s.fontSize=L.size+'%';$('#dim').style.opacity=L.dim/100}
+function backup(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(S)],{type:'application/json'}));a.download='budget-backup-'+today()+'.json';a.click()}
+async function restore(f){try{const d=JSON.parse(await f.text());
+ if(!Array.isArray(d.tx)||!d.tx.every(t=>Number.isFinite(t.id)&&Number.isFinite(t.cents)&&/^\d{4}-\d\d-\d\d$/.test(t.date)))throw 0;
+ if(!confirm('Replace your current data with this backup?'))return;
+ S={...structuredClone(def),...d};save();paint();draw()}catch(e){alert('That is not a valid backup file.')}}
+async function ask(){
+ const out=$('#out'),btn=$('#ask'),key=getKey();
+ if(!key)return out.textContent='Add your Gemini API key in Settings first.';
+ const s=stats(view),data={month:view,today:today(),income:s.inc/100,rolledOver:s.carry/100,netToSavings:s.net/100,left:s.left/100,
+  expenses:inMonth(view).filter(t=>t.type=='exp').map(t=>({category:t.cat,amount:t.cents/100,date:t.date,...(S.titles&&{title:t.title})}))};
+ const prompt=`You are a friendly budgeting helper. Using only this data (US dollars), say briefly how I am doing and which categories to cut back on. My goal: ${$('#goal').value||'none given'}\n${JSON.stringify(data)}`;
+ btn.disabled=true;out.textContent='Thinking…';
+ try{const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(S.model)}:generateContent`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body:JSON.stringify({contents:[{parts:[{text:prompt}]}]})});
+  const j=await r.json();if(!r.ok)throw Error(j.error?.message||r.status);
+  out.textContent=j.candidates?.[0]?.content?.parts?.map(p=>p.text||'').join('')||'No answer came back. Try again.';
+ }catch(e){out.textContent='Could not get advice: '+e.message}
+ btn.disabled=false;
+}
+function draw(){
+ $('#app').innerHTML=pages[tab]();
+ $('#nav').innerHTML=['Home','Add Spending','Monthly Spending','Stats','Settings'].map((n,i)=>`<button class="${i==tab?'on':''}" onclick="tab=${i};form=null;view=now();draw()">${n}</button>`).join('');
+}
+paint();draw();
+</script></body></html>
